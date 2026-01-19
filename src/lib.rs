@@ -192,7 +192,7 @@ impl ConfigRegister {
 }
 
 /// ADC reference voltage: +-2048mV
-const REF_MILLIVOLTS: i16 = 2048;
+const REF_MICROVOLTS: i64 = 2_048_000;
 
 /// The two conversion mode structs implement this trait.
 ///
@@ -424,24 +424,34 @@ impl Config {
 #[cfg(not(feature = "measurements"))]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct Voltage {
-    millivolts: i16,
+    microvolts: i32,
 }
 
 #[cfg(not(feature = "measurements"))]
 impl Voltage {
+    /// Create a new `Voltage` instance from a microvolt measurement.
+    pub fn from_microvolts(microvolts: i32) -> Self {
+        Self { microvolts }
+    }
+
     /// Create a new `Voltage` instance from a millivolt measurement.
     pub fn from_millivolts(millivolts: i16) -> Self {
-        Self { millivolts }
+        Self { microvolts: (millivolts as i32) * 1000 }
+    }
+
+    /// Return the voltage in microvolts (New method).
+    pub fn as_microvolts(&self) -> i32 {
+        self.microvolts
     }
 
     /// Return the voltage in millivolts.
-    pub fn as_millivolts(&self) -> i16 {
-        self.millivolts
+    pub fn as_millivolts(&self) -> f32 {
+        self.microvolts as f32 / 1000.0
     }
 
     /// Return the voltage in volts.
     pub fn as_volts(&self) -> f32 {
-        self.millivolts as f32 / 1000.0
+        self.microvolts as f32 / 1_000_000.0
     }
 }
 
@@ -504,12 +514,18 @@ where
             return Err(Error::VoltageTooLow);
         }
 
-        let converted =
-            measurement as i32 * (REF_MILLIVOLTS * 2) as i32 / (1 << resolution.res_bits());
-        // The "allow" annotation is needed because there are different Voltage
-        // types, depending on the build flags.
-        #[allow(clippy::useless_conversion)]
-        Ok(Voltage::from_millivolts((converted as i16).into()))
+        let numerator = measurement as i64 * (REF_MICROVOLTS * 2);
+        let denominator = 1i64 << resolution.res_bits();
+
+        let microvolts = numerator / denominator;
+
+        // Return the new microvolt-accurate struct
+        #[cfg(not(feature = "measurements"))]
+        return Ok(Voltage::from_microvolts(microvolts as i32));
+
+        // If you ARE using the 'measurements' feature flag, you need to use a float constructor:
+        #[cfg(feature = "measurements")]
+        return Ok(Voltage::from_base_units(microvolts as f64 / 1_000_000.0));
     }
 
     /// Destroy the driver instance and return the I2C device.
@@ -699,11 +715,11 @@ mod tests {
     #[cfg(not(feature = "measurements"))]
     fn test_voltage_wrapper() {
         let a = Voltage::from_millivolts(2500);
-        assert_eq!(a.as_millivolts(), 2500i16);
+        assert_eq!(a.as_millivolts(), 2500.0);
         assert_eq!(a.as_volts(), 2.5f32);
 
         let b = Voltage::from_millivolts(-100);
-        assert_eq!(b.as_millivolts(), -100i16);
+        assert_eq!(b.as_millivolts(), -100.0);
         assert_eq!(b.as_volts(), -0.1f32);
     }
 
@@ -754,7 +770,7 @@ mod tests {
         let dev = I2cMock::new(&expectations);
         let mut adc = MCP3425::oneshot(dev, addr, NoopDelay);
         let voltage = adc.measure(&Config::default()).expect("Measuring failed");
-        assert_eq!(voltage.as_millivolts(), expected_millivolts);
+        assert_eq!(voltage.as_millivolts(), expected_millivolts as f32);
         adc.destroy().done();
     }
 
@@ -847,7 +863,7 @@ mod tests {
             )
             .expect("Measuring failed");
         assert_eq!(voltage.as_volts(), 0.0);
-        assert_eq!(voltage.as_millivolts(), 0);
+        assert_eq!(voltage.as_millivolts(), 0.0);
         adc.destroy().done();
     }
 }
